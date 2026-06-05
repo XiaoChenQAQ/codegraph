@@ -9,7 +9,7 @@ import { SqliteDatabase } from './sqlite-adapter';
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 /**
  * Migration definition
@@ -62,6 +62,40 @@ const migrations: Migration[] = [
       db.exec(`
         DROP INDEX IF EXISTS idx_edges_source;
         DROP INDEX IF EXISTS idx_edges_target;
+      `);
+    },
+  },
+  {
+    version: 5,
+    description:
+      'Add Dragon framework auxiliary tables (dragon_bindings, node_biz_tags, dragon_node_extra) — see src/dragon/',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS dragon_bindings (
+          biz_module TEXT NOT NULL,
+          dsl_file TEXT NOT NULL,
+          json_file TEXT,
+          note TEXT,
+          PRIMARY KEY (biz_module, dsl_file)
+        );
+        CREATE INDEX IF NOT EXISTS idx_dragon_bindings_dsl ON dragon_bindings(dsl_file);
+        CREATE INDEX IF NOT EXISTS idx_dragon_bindings_json ON dragon_bindings(json_file);
+
+        CREATE TABLE IF NOT EXISTS node_biz_tags (
+          node_id TEXT NOT NULL,
+          biz_module TEXT NOT NULL,
+          PRIMARY KEY (node_id, biz_module),
+          FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_node_biz_tags_biz ON node_biz_tags(biz_module);
+
+        CREATE TABLE IF NOT EXISTS dragon_node_extra (
+          node_id TEXT PRIMARY KEY,
+          source_json TEXT,
+          extra TEXT NOT NULL,
+          FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_dragon_node_extra_source ON dragon_node_extra(source_json);
       `);
     },
   },

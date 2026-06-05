@@ -38,6 +38,17 @@ export const NODE_KINDS = [
   'export',
   'route',
   'component',
+  // ── Dragon framework extensions (search-domain business entities) ──
+  // Extracted deterministically from dragon_config JSON (no LLM).
+  // See src/extraction/dragon/ and .codegraph/dragon_bindings.yaml.
+  'processor',          // processor instance in pipeline_manager_config.base_pipeline.processor
+  'common_attr',        // common_attrs key (query-dim attr); name = literal string
+  'item_attr',          // item_attrs key (per-item attr); name = literal string
+  'item_table',         // item_table modified by processors
+  'subgraph',           // pipeline_map[<name>] DAG (e.g., CollectionQueue, ExploreQueue)
+  'branch_controller',  // _branch_controller_<hash>[_N] node (Dragon's if/else routing)
+  'lua_var',            // _if_control_attr_N — boolean control variable emitted by branches
+  'request_type',       // request_type_config routing entry (e.g., "default" → video_parent_ranker)
 ] as const;
 
 export type NodeKind = (typeof NODE_KINDS)[number];
@@ -46,7 +57,7 @@ export type NodeKind = (typeof NODE_KINDS)[number];
  * Types of edges (relationships) between nodes
  */
 export type EdgeKind =
-  | 'contains'        // Parent contains child (file→class, class→method)
+  | 'contains'        // Parent contains child (file→class, class→method, subgraph→processor)
   | 'calls'           // Function/method calls another
   | 'imports'         // File imports from another
   | 'exports'         // File exports a symbol
@@ -57,7 +68,19 @@ export type EdgeKind =
   | 'returns'         // Function returns type
   | 'instantiates'    // Creates instance of class
   | 'overrides'       // Method overrides parent method
-  | 'decorates';      // Decorator applied to symbol
+  | 'decorates'       // Decorator applied to symbol
+  // ── Dragon framework extensions ──
+  | 'produces'        // processor → common_attr/item_attr (from $output_*_attrs)
+  | 'consumes'        // processor → common_attr/item_attr (from $input_*_attrs)
+  | 'modifies'        // processor → item_table (from $modify_item_tables)
+  | 'inherits_subgraph'  // subgraph → parent subgraph (__PARENT)
+  | 'gated_by'        // processor → branch_controller (skip = "{{_if_control_attr_N}}")
+  | 'routes_to'       // request_type → subgraph/pipeline
+  | 'implemented_by'  // processor → C++ class node (type_name link, cross-language)
+  | 'attr_reads'      // C++ method/function → common_attr/item_attr (GetCommonAttr call)
+  | 'attr_writes'     // C++ method/function → common_attr/item_attr (SetCommonAttr call)
+  | 'emits'           // branch_controller → lua_var (_if_control_attr_N output)
+  | 'reads_control';  // branch_controller → common_attr (import_common_attr input)
 
 /**
  * Supported programming languages. See NODE_KINDS for why this is a

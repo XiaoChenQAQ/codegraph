@@ -149,3 +149,57 @@ CREATE TABLE IF NOT EXISTS project_metadata (
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+-- =============================================================================
+-- Dragon Framework Extensions (search-domain business entities)
+--
+-- Dragon business entities are extracted deterministically from
+-- dragon_config JSON and reuse the main nodes/edges tables with extended
+-- NodeKind/EdgeKind (see src/types.ts). The main tables are NOT modified.
+-- The auxiliary tables below only carry things that don't fit the
+-- symbol-graph schema: biz tagging, biz↔file mapping, per-node JSON blobs.
+-- See src/extraction/dragon/ and .codegraph/dragon_bindings.yaml.
+-- =============================================================================
+
+-- Bindings: biz_module ↔ dsl_file ↔ json_file.
+-- A DSL file can serve many biz_modules (e.g. default_dragon_parent_leaf_flow.py
+-- shows up under 24 biz_modules in the search project). A DSL file builds at
+-- most one JSON output (1:1; json_file is NULL when sub-flow / not-yet-built / stale).
+CREATE TABLE IF NOT EXISTS dragon_bindings (
+    biz_module TEXT NOT NULL,
+    dsl_file TEXT NOT NULL,
+    json_file TEXT,
+    note TEXT,
+    PRIMARY KEY (biz_module, dsl_file)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dragon_bindings_dsl ON dragon_bindings(dsl_file);
+CREATE INDEX IF NOT EXISTS idx_dragon_bindings_json ON dragon_bindings(json_file);
+
+-- Node ↔ biz_module tagging. A node can carry many biz_modules — C++ classes
+-- are heavily reused across inner/outer flows; processor instances are
+-- usually single-biz but go through the same table for uniformity.
+CREATE TABLE IF NOT EXISTS node_biz_tags (
+    node_id TEXT NOT NULL,
+    biz_module TEXT NOT NULL,
+    PRIMARY KEY (node_id, biz_module),
+    FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_node_biz_tags_biz ON node_biz_tags(biz_module);
+
+-- Per-node Dragon-specific metadata. Sparse by design: only Dragon nodes
+-- have rows here; other (codegraph-native) nodes do not. The JSON shape
+-- varies by node.kind:
+--   branch_controller: { control_var, condition_dsl, lua_script, output_lua_var, dsl_source_fn }
+--   common_attr / item_attr: { provenance: 'json' | 'cpp_only' | 'both' }
+--   processor:         { type_name, item_table, raw_dict (truncated) }
+--   subgraph:          { parent_subgraph, item_table }
+CREATE TABLE IF NOT EXISTS dragon_node_extra (
+    node_id TEXT PRIMARY KEY,
+    source_json TEXT,
+    extra TEXT NOT NULL,
+    FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_dragon_node_extra_source ON dragon_node_extra(source_json);
