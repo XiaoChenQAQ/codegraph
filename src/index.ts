@@ -313,6 +313,16 @@ export class CodeGraph {
     return this.projectRoot;
   }
 
+  /**
+   * Escape hatch for code that needs to read auxiliary tables not exposed by
+   * QueryBuilder (e.g. the Dragon extension's `dragon_node_extra` and
+   * `node_biz_tags`). Returns the raw SqliteDatabase handle — read-only by
+   * convention; do NOT issue writes through this from outside the indexer.
+   */
+  getRawSqlite(): ReturnType<DatabaseConnection['getDb']> {
+    return this.db.getDb();
+  }
+
   // ===========================================================================
   // Indexing
   // ===========================================================================

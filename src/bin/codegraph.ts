@@ -1567,6 +1567,70 @@ program
   });
 
 /**
+ * codegraph index-dragon [path]
+ *
+ * Run the Dragon JSON extractor for the search-domain target repo.
+ * Requires .codegraph/dragon_bindings.yaml in the project. Additive —
+ * doesn't touch symbol nodes from the regular tree-sitter index pass.
+ */
+program
+  .command('index-dragon [path]')
+  .description(
+    'Extract Dragon (search-domain) processors / attrs / branches from dragon_config JSON into the codegraph DB'
+  )
+  .action(async (pathArg: string | undefined) => {
+    const projectPath = resolveProjectPath(pathArg);
+
+    try {
+      if (!isInitialized(projectPath)) {
+        error(`CodeGraph not initialized in ${projectPath}`);
+        process.exit(1);
+      }
+
+      const { runDragonIndex } = await import('../dragon/cli');
+      const result = await runDragonIndex(projectPath);
+
+      console.log(
+        `dragon json: ${result.bindingsLoaded} bindings, ` +
+          `${result.jsonsProcessed} JSONs processed`
+      );
+      console.log(
+        `  nodes=${result.totals.nodes} edges=${result.totals.edges} ` +
+          `extras=${result.totals.extras} tags=${result.totals.tags}`
+      );
+      for (const [j, c] of Object.entries(result.perJson)) {
+        console.log(
+          `  ${j}: nodes=${c.nodes} edges=${c.edges} extras=${c.extras} tags=${c.tags}`
+        );
+      }
+      if (result.jsonsSkipped.length > 0) {
+        console.log(`  skipped (${result.jsonsSkipped.length}):`);
+        for (const s of result.jsonsSkipped) {
+          console.log(`    ${s.path}: ${s.reason}`);
+        }
+      }
+      console.log(
+        `dragon link: processors_with_type_name=${result.link.processorsWithTypeName} ` +
+          `matched=${result.link.processorsMatched} ` +
+          `edges=${result.link.edgesEmitted} ` +
+          `class_biz_tags_added=${result.link.classBizTagsAdded}`
+      );
+      console.log(
+        `dragon cpp:  files_scanned=${result.cpp.filesScanned} ` +
+          `missing=${result.cpp.filesMissing} matches=${result.cpp.matches} ` +
+          `edges=${result.cpp.edges} attrs_created=${result.cpp.attrsCreated} ` +
+          `attrs_upgraded=${result.cpp.attrsUpgraded} ` +
+          `unresolved_enclosing=${result.cpp.unresolvedEnclosing}`
+      );
+    } catch (err) {
+      error(
+        `Dragon index failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+      process.exit(1);
+    }
+  });
+
+/**
  * codegraph install
  */
 program
