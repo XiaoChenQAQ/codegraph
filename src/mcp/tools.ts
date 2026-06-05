@@ -29,6 +29,12 @@ import {
 import { clamp, validatePathWithinRoot, validateProjectPath } from '../utils';
 import { isGeneratedFile } from '../extraction/generated-detection';
 import { resolve as resolvePath } from 'path';
+import {
+  fetchDragonInfo,
+  formatDragonBlock,
+  listAllBizModules,
+  nodeIdsByBiz,
+} from '../dragon/mcp-helpers';
 
 /** Maximum output length to prevent context bloat (characters) */
 const MAX_OUTPUT_LENGTH = 15000;
@@ -367,6 +373,16 @@ const projectPathProperty: PropertySchema = {
 };
 
 /**
+ * Optional `biz` filter — Dragon-pipeline scoping. Substring match against
+ * `node_biz_tags.biz_module` (e.g. "粗排" matches "粗排阶段--业务框架--外流--Parent").
+ * Silently ignored on projects that haven't been Dragon-indexed.
+ */
+const bizProperty: PropertySchema = {
+  type: 'string',
+  description: 'Optional: scope results to a Dragon pipeline by biz_module substring (e.g. "粗排", "召回阶段--外流"). Only meaningful on Dragon-indexed projects.',
+};
+
+/**
  * All CodeGraph MCP tools
  *
  * Designed for minimal context usage - use codegraph_explore as the primary tool
@@ -389,13 +405,18 @@ export const tools: ToolDefinition[] = [
         kind: {
           type: 'string',
           description: 'Filter by node kind',
-          enum: ['function', 'method', 'class', 'interface', 'type', 'variable', 'route', 'component'],
+          enum: [
+            'function', 'method', 'class', 'interface', 'type', 'variable', 'route', 'component',
+            'processor', 'common_attr', 'item_attr', 'item_table',
+            'subgraph', 'branch_controller', 'lua_var', 'request_type',
+          ],
         },
         limit: {
           type: 'number',
           description: 'Maximum results (default: 10)',
           default: 10,
         },
+        biz: bizProperty,
         projectPath: projectPathProperty,
       },
       required: ['query'],
@@ -484,6 +505,7 @@ export const tools: ToolDefinition[] = [
           type: 'number',
           description: 'Optional: disambiguate to the definition at/around this line (use with the file:line a trail showed you).',
         },
+        biz: bizProperty,
         projectPath: projectPathProperty,
       },
       required: ['symbol'],
@@ -504,6 +526,7 @@ export const tools: ToolDefinition[] = [
           description: 'Maximum number of files to include source code from (default: 12)',
           default: 12,
         },
+        biz: bizProperty,
         projectPath: projectPathProperty,
       },
       required: ['query'],
@@ -793,6 +816,62 @@ export class ToolHandler {
   }
 
   /**
+   * Resolve the optional `biz` arg into a Set of node ids that carry that
+   * biz tag (substring match against node_biz_tags.biz_module). Three return
+   * shapes:
+   *   • `null` — caller didn't pass biz; no filtering needed
+   *   • `{ filter: Set<string> }` — apply post-filter to results
+   *   • `{ error: ToolResult }` — biz was supplied but matches no known
+   *     biz_module; caller should return the error directly to the agent
+   *     with the list of available modules so it can retry
+   *
+   * On a non-Dragon-indexed project the node_biz_tags table is empty —
+   * we still treat it as a miss and report so, which is the right UX
+   * (caller passed biz on a project that has no concept of biz).
+   */
+  private resolveBizFilter(
+    cg: CodeGraph,
+    rawBiz: unknown
+  ): null | { filter: Set<string> } | { error: ToolResult } {
+    if (rawBiz == null) return null;
+    if (typeof rawBiz !== 'string') return null;
+    const token = rawBiz.trim();
+    if (!token) return null;
+    try {
+      const db = cg.getRawSqlite();
+      const ids = nodeIdsByBiz(db, token);
+      if (!ids) {
+        const available = listAllBizModules(db);
+        const hint = available.length > 0
+          ? `\nAvailable biz_modules:\n${available.map(b => `  - ${b}`).join('\n')}`
+          : '\nThis project has no Dragon biz tags — drop the `biz` parameter or pick a Dragon-indexed project.';
+        return { error: this.textResult(`No nodes match biz="${token}".${hint}`) };
+      }
+      return { filter: ids };
+    } catch {
+      // The Dragon tables don't exist on a vanilla codegraph project —
+      // treat as a silent miss rather than a hard error, so the same MCP
+      // tool surface works across projects.
+      return { error: this.textResult(`The \`biz\` parameter requires a Dragon-indexed project; this project doesn't have one. Drop the parameter or run 'codegraph index-dragon' first.`) };
+    }
+  }
+
+  /**
+   * Best-effort fetch of Dragon-specific metadata for a node. Returns
+   * an empty string on a vanilla codegraph project (or for a non-dragon
+   * node) so callers can concatenate the result unconditionally.
+   */
+  private dragonBlockFor(cg: CodeGraph, nodeId: string): string {
+    try {
+      const info = fetchDragonInfo(cg.getRawSqlite(), nodeId);
+      if (!info) return '';
+      return formatDragonBlock(info);
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * Close all cached project connections
    */
   closeAll(): void {
@@ -1060,25 +1139,39 @@ export class ToolHandler {
     const rawLimit = Number(args.limit) || 10;
     const limit = clamp(rawLimit, 1, 100);
 
+    const bizResult = this.resolveBizFilter(cg, args.biz);
+    if (bizResult && 'error' in bizResult) return bizResult.error;
+    const bizFilter = bizResult?.filter ?? null;
+
+    // When a biz filter is in play we widen the underlying search so the
+    // post-filter has enough candidates to whittle down — otherwise an
+    // unrelated 10-result page would slip through with nothing matching.
+    const effectiveLimit = bizFilter ? Math.max(limit, 200) : limit;
     const results = cg.searchNodes(query, {
-      limit,
+      limit: effectiveLimit,
       kinds: kind ? [kind as NodeKind] : undefined,
     });
 
-    if (results.length === 0) {
-      return this.textResult(`No results found for "${query}"`);
+    const bizFiltered = bizFilter
+      ? results.filter((r) => bizFilter.has(r.node.id))
+      : results;
+
+    if (bizFiltered.length === 0) {
+      const suffix = bizFilter ? ` (biz=${args.biz})` : '';
+      return this.textResult(`No results found for "${query}"${suffix}`);
     }
 
     // Down-rank generated files within the FTS-returned set so a search
     // for "Send" surfaces the hand-written keeper before .pb.go stubs
     // that share the name. Stable: only reorders generated vs. not.
-    const ranked = [...results].sort((a, b) => {
+    const ranked = [...bizFiltered].sort((a, b) => {
       const aGen = isGeneratedFile(a.node.filePath) ? 1 : 0;
       const bGen = isGeneratedFile(b.node.filePath) ? 1 : 0;
       return aGen - bGen;
     });
 
-    const formatted = this.formatSearchResults(ranked);
+    const trimmed = ranked.slice(0, limit);
+    const formatted = this.formatSearchResults(trimmed);
     return this.textResult(this.truncateOutput(formatted));
   }
 
@@ -1566,6 +1659,10 @@ export class ToolHandler {
     const cg = this.getCodeGraph(args.projectPath as string | undefined);
     const projectRoot = cg.getProjectRoot();
 
+    const bizResult = this.resolveBizFilter(cg, args.biz);
+    if (bizResult && 'error' in bizResult) return bizResult.error;
+    const bizFilter = bizResult?.filter ?? null;
+
     // Resolve adaptive output budget from project size. Falls back to the
     // largest-tier defaults if stats aren't available, which preserves
     // pre-#185 behavior for callers that hit the rare stats failure.
@@ -1583,13 +1680,37 @@ export class ToolHandler {
     // across entry points (especially for large files like Svelte components).
     const subgraph = await cg.findRelevantContext(query, {
       searchLimit: 8,
+      // When a biz filter is in play, the seed set may have biz-misses
+      // that won't survive the post-filter; widen the gather so enough
+      // biz-tagged nodes stay after we trim.
       traversalDepth: 3,
-      maxNodes: 200,
+      maxNodes: bizFilter ? 600 : 200,
       minScore: 0.2,
     });
 
     if (subgraph.nodes.size === 0) {
       return this.textResult(`No relevant code found for "${query}"`);
+    }
+
+    // Biz scoping — drop any subgraph node not carrying the requested biz tag.
+    // (Glue + named-seed expansion below still operate against the filtered set,
+    // so they can only reintroduce a non-biz node when it's a structural bridge
+    // — that's a deliberate trade: keeping the call wiring intact wins over
+    // strict biz purity, since the agent's question is "this pipeline" and the
+    // bridge is what makes the path readable.)
+    if (bizFilter) {
+      for (const id of [...subgraph.nodes.keys()]) {
+        if (!bizFilter.has(id)) subgraph.nodes.delete(id);
+      }
+      if (subgraph.nodes.size === 0) {
+        return this.textResult(
+          `No relevant code found for "${query}" within biz="${String(args.biz)}". ` +
+          `Drop the biz parameter to widen, or pick a different biz substring.`
+        );
+      }
+      // roots may still reference dropped ids; prune in place so the rest
+      // of the handler (glue expansion below) iterates only surviving roots.
+      subgraph.roots = subgraph.roots.filter((rid) => subgraph.nodes.has(rid));
     }
 
     // Graph-aware glue: findRelevantContext builds the subgraph from name/text
@@ -2526,9 +2647,23 @@ export class ToolHandler {
     const fileHint = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
     const lineHint = typeof args.line === 'number' && args.line > 0 ? args.line : undefined;
 
+    const bizResult = this.resolveBizFilter(cg, args.biz);
+    if (bizResult && 'error' in bizResult) return bizResult.error;
+    const bizFilter = bizResult?.filter ?? null;
+
     let matches = this.findSymbolMatches(cg, symbol);
     if (matches.length === 0) {
       return this.textResult(`Symbol "${symbol}" not found in the codebase`);
+    }
+    if (bizFilter) {
+      const narrowed = matches.filter((n) => bizFilter.has(n.id));
+      if (narrowed.length === 0) {
+        return this.textResult(
+          `Symbol "${symbol}" exists but no definition matches biz="${String(args.biz)}". ` +
+          `Drop the biz parameter to see all definitions, or pick a different biz substring.`
+        );
+      }
+      matches = narrowed;
     }
 
     // Disambiguate a heavily-overloaded name to a specific definition the caller
@@ -2635,7 +2770,12 @@ export class ToolHandler {
         code = await cg.getCode(node.id);
       }
     }
-    return this.formatNodeDetails(node, code, outline) + this.formatTrail(cg, node);
+    // Dragon block: for processor/attr/branch_controller/… AND for any
+    // C++ class that was tagged via implemented_by — the agent gets the
+    // pipeline context (biz tags, type_name, DSL source, lua_script) the
+    // raw symbol body alone doesn't carry.
+    const dragonBlock = this.dragonBlockFor(cg, node.id);
+    return this.formatNodeDetails(node, code, outline) + dragonBlock + this.formatTrail(cg, node);
   }
 
   /**

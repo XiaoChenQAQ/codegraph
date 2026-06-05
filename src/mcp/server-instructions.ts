@@ -53,6 +53,31 @@ typically one to a few calls; a grep/read exploration is dozens.
 - **Refactor planning**: \`codegraph_search\` → \`codegraph_callers\` → \`codegraph_impact\`. The blast-radius answer comes from impact, not from walking callers manually.
 - **Debugging a regression**: \`codegraph_callers\` of the suspected symbol; widen with \`codegraph_impact\` if an unexpected call appears.
 
+## Dragon pipelines (search-domain only — silent on other projects)
+
+On a project that has been Dragon-indexed (\`codegraph index-dragon\`), the
+graph also holds **processor / common_attr / item_attr / item_table /
+subgraph / branch_controller / lua_var / request_type** nodes extracted
+from the Dragon JSON pipeline configs, linked to their C++ implementation
+classes via \`implemented_by\` edges. Treat them as first-class nodes —
+\`codegraph_search\` / \`codegraph_explore\` / \`codegraph_node\` return them
+the same way they return any symbol, and \`codegraph_node\` includes a
+**Dragon** block with the source DSL file/line, type_name, lua_script
+(branch_controllers), and biz tags.
+
+- **\`biz\` parameter** (optional, on \`codegraph_search\` / \`codegraph_explore\` /
+  \`codegraph_node\`) — scope the result to one business pipeline by
+  substring match against \`node_biz_tags.biz_module\` (e.g. \`biz: "粗排"\`
+  matches every \`粗排阶段--*\` tag). Use it when the question names a
+  pipeline stage; omit otherwise.
+- **Attr dataflow** (\`common_attr\` / \`item_attr\` nodes) is edge-rich:
+  \`produces\` / \`consumes\` / \`modifies\` from a processor in the JSON,
+  \`attr_reads\` / \`attr_writes\` from the C++ implementation. A single
+  \`codegraph_explore\` on the attr name surfaces the full lineage.
+- **Branch / Lua control flow**: \`branch_controller\` carries the gating
+  \`lua_script\` inline; \`reads_control\` / \`gated_by\` / \`routes_to\` edges
+  connect controllers ↔ controlled processors.
+
 ## Anti-patterns
 
 - **Trust codegraph's results — don't re-verify them with grep.** They come from a full AST parse; re-checking with grep is slower, less accurate, and wastes context.
